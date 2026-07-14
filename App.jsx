@@ -1992,13 +1992,25 @@ function PortfolioGame() {
   const walkTimeout = useRef(null);
   const popupTimeout = useRef(null);
   const viewportRef = useRef(null);
-  const [viewportSize, setViewportSize] = useState(() => ({
-    w: typeof window !== "undefined" ? window.innerWidth : 800,
-    h: typeof window !== "undefined" ? window.innerHeight : 600,
-  }));
+  const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
 
-  // Zone-level navigation state — lives here so Modal props can reference it
-  // without any secondary keydown listeners competing with Modal's own handler.
+  // Measure the actual viewport div — only reliable source of truth.
+  // window dimensions don't account for HUD, padding, or border.
+  useEffect(() => {
+    if (!viewportRef.current) return;
+    const el = viewportRef.current;
+    const ro = new ResizeObserver(() => {
+      setViewportSize({ w: el.clientWidth, h: el.clientHeight });
+    });
+    ro.observe(el);
+    // Measure immediately in case el is already laid out
+    setViewportSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  const anyModalOpen = !!(activeZone || selectedProject || activeNpc || menuOpen);
+
+  // Zone-level navigation state
   const [arcadeFocus, setArcadeFocus] = useState(0);
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [towerIndex, setTowerIndex] = useState(0);
@@ -2011,20 +2023,6 @@ function PortfolioGame() {
   const arcadePrev = useCallback(() => setArcadeFocus((i) => (i - 1 + CASE_STUDIES.length) % CASE_STUDIES.length), []);
   const arcadeNext = useCallback(() => setArcadeFocus((i) => (i + 1) % CASE_STUDIES.length), []);
   const arcadeEnter = useCallback(() => setSelectedProject(CASE_STUDIES[arcadeFocus]), [arcadeFocus]);
-
-  const anyModalOpen = !!(activeZone || selectedProject || activeNpc || menuOpen);
-
-  // Track the window size — this is what drives tileScale.
-  // We use window dimensions rather than the viewport div so the scale is
-  // correct even before the game viewport div mounts (title/select screens).
-  // The viewport div's measured size is kept separately only for camera clamping.
-  useEffect(() => {
-    function onResize() {
-      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
-    }
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   const nearestBuilding = useCallback((p) => {
     for (const b of BUILDINGS) {
@@ -2240,30 +2238,39 @@ function PortfolioGame() {
   }
 
   // tileScale: target a readable tile pixel size on every screen.
-  // We don't try to fit the whole 36×24 world at once — the camera scrolls it.
-  // Instead, make tiles as large as they can be while still showing at least
-  // 8 columns and 5 rows (enough to see a building + surroundings at all times).
-  // Clamped to [18px, 56px] per tile so sprites stay legible on tiny and large screens.
+  // Uses the actual measured viewport div dimensions (from ResizeObserver above).
+  // Falls back to 1 until the div is measured on first render.
   const MIN_TILE_PX = 18;
   const MAX_TILE_PX = 56;
   const MIN_COLS_VISIBLE = 8;
   const MIN_ROWS_VISIBLE = 5;
-  const vpW = Math.max(1, viewportSize.w - 16);
-  const vpH = Math.max(1, viewportSize.h - 54);
-  const scaleForCols = vpW / (TILE * MIN_COLS_VISIBLE);
-  const scaleForRows = vpH / (TILE * MIN_ROWS_VISIBLE);
-  const tileScale = Math.min(
+  const vpW = viewportSize.w || 1;
+  const vpH = viewportSize.h || 1;
+  const tileScale = viewportSize.w === 0 ? 1 : Math.min(
     MAX_TILE_PX / TILE,
-    Math.max(MIN_TILE_PX / TILE, Math.min(scaleForCols, scaleForRows))
+    Math.max(
+      MIN_TILE_PX / TILE,
+      Math.min(
+        vpW / (TILE * MIN_COLS_VISIBLE),
+        vpH / (TILE * MIN_ROWS_VISIBLE)
+      )
+    )
   );
 
-  // Camera: how many tiles fit in the scaled viewport.
-  const viewportColsActual = vpW / (TILE * tileScale);
-  const viewportRowsActual = vpH / (TILE * tileScale);
+  // Effective tile size in screen pixels after scaling
+  const tilePx = TILE * tileScale;
+
+  // Camera: how many tiles fit in the viewport at the current scale
+  const viewportColsActual = vpW / tilePx;
+  const viewportRowsActual = vpH / tilePx;
   const rangeX = COLS - viewportColsActual;
   const rangeY = ROWS - viewportRowsActual;
   const camX = rangeX <= 0 ? rangeX / 2 : Math.max(0, Math.min(rangeX, pos.x + 0.5 - viewportColsActual / 2));
   const camY = rangeY <= 0 ? rangeY / 2 : Math.max(0, Math.min(rangeY, pos.y + 0.5 - viewportRowsActual / 2));
+
+  // World offset in screen pixels — this is what left/top on the world div use
+  const worldLeft = -camX * tilePx;
+  const worldTop  = -camY * tilePx;
 
   return (
     <div style={{
@@ -2316,31 +2323,21 @@ function PortfolioGame() {
           background: "#5fa050",
         }}
       >
-        {/* Clip wrapper: sized to actual viewport pixels so overflow:hidden
-            cuts at exactly the right edge on every browser including Firefox.
-            The scale div inside renders the world at native tile coordinates
-            then scales it up/down — transform:scale with transformOrigin
-            top-left so the top-left corner stays anchored. */}
-        <div style={{
-          position: "absolute",
-          left: 0,
-          top: 0,
-          width: vpW,
-          height: vpH,
-          overflow: "hidden",
-        }}>
-          <div
-            style={{
-              position: "absolute",
-              left: `${-camX * TILE}px`,
-              top: `${-camY * TILE}px`,
-              width: COLS * TILE,
-              height: ROWS * TILE,
-              transition: "left 0.12s linear, top 0.12s linear",
-              transform: `scale(${tileScale})`,
-              transformOrigin: "top left",
-            }}
-          >
+        {/* World: positioned so the camera tile (camX, camY) maps to the
+            top-left corner of the viewport. zoom:tileScale upscales the
+            pixel art uniformly — unlike transform:scale it scales the layout
+            box too, so overflow:hidden on the parent clips correctly. */}
+        <div
+          style={{
+            position: "absolute",
+            left: `${worldLeft}px`,
+            top: `${worldTop}px`,
+            width: COLS * TILE,
+            height: ROWS * TILE,
+            transition: "left 0.12s linear, top 0.12s linear",
+            zoom: tileScale,
+          }}
+        >
             <Ground />
             {MOUNTAINS.map((m, i) => <Mountain key={i} x={m.x} y={m.y} w={m.w} />)}
             {ROCKS.map((r, i) => <Rock key={i} x={r.x} y={r.y} />)}
@@ -2358,7 +2355,6 @@ function PortfolioGame() {
             ))}
             <Hero x={pos.x} y={pos.y} dir={dir} walking={walking} palette={palette} />
           </div>
-        </div>
 
         {/* Approach popup — shows briefly when newly arriving near a building or NPC */}
         {approachPopup && !anyModalOpen && (
