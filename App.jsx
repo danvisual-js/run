@@ -1992,21 +1992,25 @@ function PortfolioGame() {
   const walkTimeout = useRef(null);
   const popupTimeout = useRef(null);
   const viewportRef = useRef(null);
-  const [viewportSize, setViewportSize] = useState({ w: 0, h: 0 });
+  // Initialise from window so the very first render has real dimensions.
+  // The ResizeObserver below keeps this updated as the layout settles and
+  // on any subsequent window resize.
+  const [viewportSize, setViewportSize] = useState({
+    w: typeof window !== "undefined" ? window.innerWidth : 800,
+    h: typeof window !== "undefined" ? window.innerHeight : 600,
+  });
 
-  // Measure the actual viewport div — only reliable source of truth.
-  // window dimensions don't account for HUD, padding, or border.
   useEffect(() => {
-    if (!viewportRef.current) return;
+    // Update from the actual viewport div once it mounts so we account
+    // for the HUD, borders, and padding that reduce the game area.
     const el = viewportRef.current;
-    const ro = new ResizeObserver(() => {
-      setViewportSize({ w: el.clientWidth, h: el.clientHeight });
-    });
+    if (!el) return;
+    const measure = () => setViewportSize({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    // Measure immediately in case el is already laid out
-    setViewportSize({ w: el.clientWidth, h: el.clientHeight });
     return () => ro.disconnect();
-  }, []);
+  }, [phase]); // re-run when phase changes so we catch the playing-phase mount
 
   const anyModalOpen = !!(activeZone || selectedProject || activeNpc || menuOpen);
 
@@ -2268,9 +2272,10 @@ function PortfolioGame() {
   const camX = rangeX <= 0 ? rangeX / 2 : Math.max(0, Math.min(rangeX, pos.x + 0.5 - viewportColsActual / 2));
   const camY = rangeY <= 0 ? rangeY / 2 : Math.max(0, Math.min(rangeY, pos.y + 0.5 - viewportRowsActual / 2));
 
-  // World offset in screen pixels — this is what left/top on the world div use
-  const worldLeft = -camX * tilePx;
-  const worldTop  = -camY * tilePx;
+  // World offset in native tile pixels — zoom:tileScale on the world div
+  // will scale both the content and the position together correctly.
+  const worldLeft = -camX * TILE;
+  const worldTop  = -camY * TILE;
 
   return (
     <div style={{
@@ -2323,10 +2328,11 @@ function PortfolioGame() {
           background: "#5fa050",
         }}
       >
-        {/* World: positioned so the camera tile (camX, camY) maps to the
-            top-left corner of the viewport. zoom:tileScale upscales the
-            pixel art uniformly — unlike transform:scale it scales the layout
-            box too, so overflow:hidden on the parent clips correctly. */}
+        {/* World div: positioned at worldLeft/worldTop (already in screen pixels).
+            zoom:tileScale handles the visual scaling. We also set explicit
+            width/height to the post-zoom pixel dimensions so the parent's
+            overflow:hidden clips correctly in Firefox (which treats zoom
+            differently for layout purposes). */}
         <div
           style={{
             position: "absolute",
