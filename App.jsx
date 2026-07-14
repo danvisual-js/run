@@ -2248,8 +2248,8 @@ function PortfolioGame() {
   const MAX_TILE_PX = 56;
   const MIN_COLS_VISIBLE = 8;
   const MIN_ROWS_VISIBLE = 5;
-  const vpW = vpDivSize.w > 0 ? vpDivSize.w : Math.max(1, viewportSize.w - 16);
-  const vpH = vpDivSize.h > 0 ? vpDivSize.h : Math.max(1, viewportSize.h - 54);
+  const vpW = Math.max(1, viewportSize.w - 16);
+  const vpH = Math.max(1, viewportSize.h - 54);
   const scaleForCols = vpW / (TILE * MIN_COLS_VISIBLE);
   const scaleForRows = vpH / (TILE * MIN_ROWS_VISIBLE);
   const tileScale = Math.min(
